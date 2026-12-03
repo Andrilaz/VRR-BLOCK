@@ -10,12 +10,12 @@ Desktop apps often stop presenting frames when the interface is idle to save GPU
 
 ## How it works
 
-VRR Block sets **VSync ½** (`VSYNCMODE_FLIPINTERVAL2`) in the selected application's NVIDIA driver profile. This is a per-app workaround. Its effect depends on how the app presents frames and how the driver and display handle them.
+VRR Block disables **G-SYNC** for the selected application by setting `VRR_APP_OVERRIDE_ID` to `FORCE_OFF` in its NVIDIA driver profile. The change applies to that application.
 
 ## Usage
 
 1. Run `VRRBlock.exe` on 64-bit Windows 10 or 11 with .NET Framework 4.8 and an NVIDIA driver. Approve the administrator prompt so the utility can update driver profiles.
-2. Select a running app or choose **Add EXE…**. Click **Enable VSync ½**, then restart the selected app and check whether the flicker or stutter improves.
+2. Select a running app or choose **Add EXE…**. Click **Disable G-SYNC**, then restart the selected app and check whether the flicker or stutter improves.
 3. Use **Verify** to check the driver profile or **Roll back** to restore the original settings.
 
-The change log is checked at startup. Enable **Restore reset profiles on startup** if you want VRR Block to reapply settings after a driver reset.
+The change log is checked at startup. Enable **Restore reset profiles on startup** if you want VRR Block to reapply G-SYNC overrides after a driver reset. If you are upgrading from an earlier version, select a saved entry and click **Reapply** to switch it to the current method, or **Roll back** to restore its original settings.

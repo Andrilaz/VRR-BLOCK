@@ -54,7 +54,7 @@ internal sealed class MainWindow : Form
     private readonly Label searchLabel = new Label { Text = "Search", AutoSize = true };
     private readonly ActionButton refresh = MakeButton("Refresh");
     private readonly ActionButton add = MakeButton("Add EXE…");
-    private readonly ActionButton apply = MakeButton("Enable VSync ½");
+    private readonly ActionButton apply = MakeButton("Disable G-SYNC");
     private readonly ActionButton verify = MakeButton("Verify");
     private readonly ActionButton reapply = MakeButton("Reapply");
     private readonly ActionButton restoreAll = MakeButton("Restore all reset profiles");
@@ -176,7 +176,7 @@ internal sealed class MainWindow : Form
         {
             var selected = Selection();
             if (selected != null)
-                await Run("Applying VSync ½…", () => engine.ApplyTargets(new[] { selected.Target }));
+                await Run("Updating the profile…", () => engine.ApplyTargets(new[] { selected.Target }));
         };
         restoreAll.Click += async (_, __) => await Run("Restoring reset profiles…", engine.RestoreLost);
         rollback.Click += async (_, __) => await ConfirmSelected(true);
@@ -231,7 +231,7 @@ internal sealed class MainWindow : Form
     {
         var targets = engine.Apps.Where(a => checkedKeys.Contains(a.Target.Key))
             .GroupBy(a => a.Target.Key, AppTarget.Comparer).Select(group => group.First().Target).ToArray();
-        return Run("Applying VSync ½…", () => engine.ApplyTargets(targets));
+        return Run("Updating profiles…", () => engine.ApplyTargets(targets));
     }
 
     private LogEntry Selection() => journal.SelectedItems.Count > 0 ? (LogEntry)journal.SelectedItems[0].Tag : null;
@@ -416,13 +416,13 @@ internal sealed class MainWindow : Form
     {
         switch (state)
         {
-            case LogState.Applied: return "VSync ½ · Applied";
-            case LogState.Lost: return "VSync ½ · Reset by driver";
+            case LogState.Applied: return "G-SYNC off · Applied";
+            case LogState.Lost: return "G-SYNC off · Reset by driver";
             case LogState.Missing: return "Executable not found";
             case LogState.RolledBack: return "Original settings restored";
             case LogState.RollbackPending: return "Rollback interrupted";
-            case LogState.ApplyPending: return "VSync ½ · Pending verification";
-            case LogState.NeedsApply: return "Ready to apply VSync ½";
+            case LogState.ApplyPending: return "Pending verification";
+            case LogState.NeedsApply: return "Ready to disable G-SYNC";
             default: return "Verification failed";
         }
     }
@@ -689,12 +689,16 @@ internal sealed class AppRow
 }
 
 internal enum LogState { ApplyPending, Applied, Lost, Missing, Error, RollbackPending, RolledBack, NeedsApply }
+internal enum ApplyMode { None, LegacyHalfVsync, DisableGsync }
 
 [DataContract]
 internal sealed class SettingChange
 {
     [DataMember(Name = "id")] public uint Id;
     [DataMember(Name = "original")] public uint? Original;
+    [DataMember(Name = "value", EmitDefaultValue = false)] public uint? Value;
+
+    internal uint Applied => Value ?? NvApi.FormerValue(Id);
 }
 
 [DataContract]
@@ -711,11 +715,17 @@ internal sealed class LogEntry
     [DataMember(Name = "state")] public LogState State;
     [DataMember(Name = "detail", EmitDefaultValue = false)] public string Detail;
     [DataMember(Name = "switchToVsync", EmitDefaultValue = false)] public bool SwitchToVsync;
+    [DataMember(Name = "pendingMode", EmitDefaultValue = false)] public ApplyMode PendingMode;
 
-    internal bool HasFixedSettings => Settings.Any(s => s.Id != NvApi.VsyncMode);
-    internal bool CanRestoreAutomatically => State == LogState.Lost && !HasFixedSettings;
-    internal uint? Expected(SettingChange setting) => SwitchToVsync && setting.Id != NvApi.VsyncMode
-        ? setting.Original : NvApi.FormerValue(setting.Id);
+    internal bool HasFixedSettings => Settings.Any(s => s.Id != NvApi.VsyncMode && s.Applied == NvApi.FixedRefresh);
+    internal bool IsGsyncOff => Settings.Count == 1 && Settings[0].Id == NvApi.VrrOverride && Settings[0].Applied == NvApi.ForceOff;
+    internal bool CanRestoreAutomatically => State == LogState.Lost && IsGsyncOff && PendingMode == ApplyMode.None;
+
+    internal uint? Expected(SettingChange setting)
+    {
+        if (PendingMode == ApplyMode.None) return setting.Applied;
+        return setting.Id == NvApi.ModeSetting(PendingMode) ? NvApi.ModeValue(PendingMode) : setting.Original;
+    }
 }
 
 [DataContract]
@@ -727,15 +737,20 @@ internal sealed class LogData
 
 internal sealed class LogFile
 {
-    private readonly string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "VRRBlock", "log.json");
+    private static readonly string DirectoryPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VRRBlock");
+    private readonly string path = Path.Combine(DirectoryPath, "log-v2.json");
+    private readonly string testPath = Path.Combine(DirectoryPath, "log-gsync-test.json");
+    private readonly string releasePath = Path.Combine(DirectoryPath, "log.json");
     private readonly DataContractJsonSerializer serializer = new DataContractJsonSerializer(typeof(LogData));
 
-    internal LogData Load()
+    internal LogData Load() => ReadIfPresent(path) ?? ReadIfPresent(testPath) ?? ReadIfPresent(releasePath) ?? new LogData();
+
+    private LogData ReadIfPresent(string filename)
     {
         try
         {
-            using (var file = File.OpenRead(path))
+            using (var file = File.OpenRead(filename))
             {
                 var data = (LogData)serializer.ReadObject(file);
                 if (data?.Entries == null || data.Entries.Any(e => e?.Target == null ||
@@ -756,18 +771,26 @@ internal sealed class LogFile
                         entry.LegacyOriginal = null;
                     }
                     if (entry.Settings == null || entry.Settings.Count == 0 ||
-                        entry.Settings.Any(s => s == null || !NvApi.SupportedSettings.Contains(s.Id)) ||
+                        entry.Settings.Any(s => s == null || !NvApi.SupportedSettings.Contains(s.Id) ||
+                            (s.Applied != NvApi.FormerValue(s.Id) && (s.Id != NvApi.VrrOverride || s.Applied != NvApi.ForceOff))) ||
                         entry.Settings.Select(s => s.Id).Distinct().Count() != entry.Settings.Count ||
-                        NvApi.FixedSettings.Count(id => entry.Settings.Any(s => s.Id == id)) == 1 ||
+                        entry.Settings.Count(s => s.Id != NvApi.VsyncMode && s.Applied == NvApi.FixedRefresh) == 1 ||
+                        !Enum.IsDefined(typeof(ApplyMode), entry.PendingMode) ||
+                        (entry.PendingMode != ApplyMode.None && !entry.Settings.Any(s => s.Id == NvApi.ModeSetting(entry.PendingMode))) ||
                         (entry.SwitchToVsync && (!entry.HasFixedSettings ||
                             !entry.Settings.Any(s => s.Id == NvApi.VsyncMode))))
                         throw new SerializationException("Invalid settings in the change log.");
+                    if (entry.SwitchToVsync)
+                    {
+                        entry.PendingMode = ApplyMode.LegacyHalfVsync;
+                        entry.SwitchToVsync = false;
+                    }
                 }
                 return data;
             }
         }
-        catch (FileNotFoundException) { return new LogData(); }
-        catch (DirectoryNotFoundException) { return new LogData(); }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
     }
 
     internal void Save(LogData data)
@@ -909,10 +932,10 @@ internal sealed class Engine : IDisposable
                         var profile = drs.Find(row.Target, out _);
                         if (profile == IntPtr.Zero) { row.State = "No profile"; continue; }
                         var info = drs.Info(profile);
-                        bool half = drs.ReadLocal(profile, NvApi.VsyncMode) == NvApi.HalfRefresh;
+                        bool gsyncOff = drs.ReadLocal(profile, NvApi.VrrOverride) == NvApi.ForceOff;
                         if (drs.IsProtected(profile, info))
                             row.Detail = "Profile '" + info.Name + "' is shared or predefined.";
-                        row.State = half ? "VSync ½" : row.Detail == null ? "Profile found" : "Protected profile";
+                        row.State = gsyncOff ? "G-SYNC off" : row.Detail == null ? "Profile found" : "Protected profile";
                     }
                     catch (Exception ex)
                     {
@@ -943,7 +966,7 @@ internal sealed class Engine : IDisposable
             entry.CheckedAt = DateTime.UtcNow;
             entry.Detail = null;
             if (entry.State == LogState.RolledBack) return;
-            if (entry.HasFixedSettings && !entry.SwitchToVsync && entry.State != LogState.RollbackPending)
+            if (!entry.IsGsyncOff && entry.PendingMode == ApplyMode.None && entry.State != LogState.RollbackPending)
             {
                 entry.State = Win.TargetExists(entry.Target) ? LogState.NeedsApply : LogState.Missing;
                 return;
@@ -960,14 +983,18 @@ internal sealed class Engine : IDisposable
                 else entry.Detail = "You can retry the rollback.";
                 return;
             }
-            bool confirmed = profile != IntPtr.Zero && (!entry.HasFixedSettings || sameProfile) &&
+            bool confirmed = profile != IntPtr.Zero && (entry.PendingMode == ApplyMode.None || sameProfile) &&
                 entry.Settings.All(s => drs.ReadLocal(profile, s.Id) == entry.Expected(s));
             entry.State = !Win.TargetExists(entry.Target) ? LogState.Missing
+                : entry.PendingMode == ApplyMode.LegacyHalfVsync ? LogState.NeedsApply
                 : confirmed ? LogState.Applied : LogState.Lost;
-            if (confirmed && entry.SwitchToVsync)
+            if (confirmed && entry.PendingMode != ApplyMode.None)
             {
-                entry.Settings.RemoveAll(s => s.Id != NvApi.VsyncMode);
-                entry.SwitchToVsync = false;
+                uint activeId = NvApi.ModeSetting(entry.PendingMode);
+                uint activeValue = NvApi.ModeValue(entry.PendingMode);
+                entry.Settings.RemoveAll(s => s.Id != activeId);
+                entry.Settings[0].Value = activeValue;
+                entry.PendingMode = ApplyMode.None;
             }
             if (profile != IntPtr.Zero && !sameProfile)
                 entry.Detail = "The application is now linked to a different profile.";
@@ -991,7 +1018,7 @@ internal sealed class Engine : IDisposable
     {
         var report = new Report();
         int confirmed = ApplyMany(targets, report);
-        report.Summary = "VSync ½ confirmed for " + confirmed + " of " + targets.Length + "." +
+        report.Summary = "G-SYNC off confirmed for " + confirmed + " of " + targets.Length + "." +
             (confirmed == 0 ? "" : " Restart the selected applications.");
         return report;
     }
@@ -1043,39 +1070,45 @@ internal sealed class Engine : IDisposable
             if (created) profile = drs.CreateFor(target, out binding);
             var info = drs.RequirePrivate(profile);
             CheckBinding(target, binding);
-            bool sameProfile = !created && previous != null && previous.State != LogState.RolledBack &&
+            bool tracked = previous != null && previous.State != LogState.RolledBack;
+            bool sameProfile = !created && tracked &&
                 AppTarget.Comparer.Equals(previous.Profile, info.Name);
-            bool hasOldFixed = previous != null && previous.State != LogState.RolledBack && previous.HasFixedSettings;
-            if (hasOldFixed && !sameProfile && drs.HasProfile(previous.Profile))
+            if (tracked && !sameProfile && drs.HasProfile(previous.Profile))
                 throw new InvalidOperationException("The previous profile still exists, but the application is now linked to a different profile.");
-            var snapshots = sameProfile ? new List<SettingChange>(previous.Settings) : new List<SettingChange>();
-            uint? vsync = drs.ReadLocal(profile, NvApi.VsyncMode);
-            if (!snapshots.Any(s => s.Id == NvApi.VsyncMode))
-                snapshots.Add(new SettingChange { Id = NvApi.VsyncMode, Original = vsync });
-            bool changed = vsync != NvApi.HalfRefresh;
-            if (changed) drs.Write(profile, NvApi.VsyncMode, NvApi.HalfRefresh);
+            var snapshots = sameProfile ? previous.Settings.Select(s =>
+                new SettingChange { Id = s.Id, Original = s.Original, Value = s.Value }).ToList() : new List<SettingChange>();
+            const uint id = NvApi.VrrOverride;
+            const uint value = NvApi.ForceOff;
+            uint? currentModeValue = drs.ReadLocal(profile, id);
+            var selected = snapshots.Find(s => s.Id == id);
+            if (selected == null)
+                snapshots.Add(new SettingChange { Id = id, Original = currentModeValue, Value = value });
+            bool changed = currentModeValue != value;
+            if (changed) drs.Write(profile, id, value);
 
-            // Keep the prior VRR values in the journal until a fresh session confirms restoration.
-            for (int i = 0; i < snapshots.Count; i++)
+            // Restore overrides managed by earlier versions of VRR Block.
+            foreach (var setting in snapshots)
             {
-                var setting = snapshots[i];
-                if (setting.Id == NvApi.VsyncMode) continue;
+                if (setting.Id == id) continue;
                 uint? current = drs.ReadLocal(profile, setting.Id);
                 if (current == setting.Original) continue;
                 if (!current.HasValue)
                 {
-                    snapshots[i] = new SettingChange { Id = setting.Id };
+                    setting.Original = null;
                     continue;
                 }
-                if (current != NvApi.FixedRefresh)
+                if (current != setting.Applied && current != previous.Expected(setting))
                     throw new InvalidOperationException("A setting was changed outside VRR Block. The original values are still in the log.");
                 drs.Write(profile, setting.Id, setting.Original);
                 changed = true;
             }
+            // Retain both modes' snapshots until a fresh session confirms the switch.
+            var pending = snapshots.Count > 1 ? ApplyMode.DisableGsync : ApplyMode.None;
+            if (pending == ApplyMode.None) snapshots[0].Value = value;
             entry = new LogEntry
             {
                 Target = target, Profile = info.Name, Created = created || (sameProfile && previous.Created),
-                Settings = snapshots, SwitchToVsync = hasOldFixed && sameProfile,
+                Settings = snapshots, PendingMode = pending,
                 Changed = DateTime.UtcNow, State = LogState.ApplyPending
             };
             SaveEntry(previous, entry);
@@ -1119,8 +1152,8 @@ internal sealed class Engine : IDisposable
                         throw new InvalidOperationException("The application is now linked to a different profile.");
                     CheckBinding(entry.Target, binding);
                     var current = entry.Settings.ToDictionary(s => s.Id, s => drs.ReadLocal(profile, s.Id));
-                    if (entry.Settings.Any(s => current[s.Id].HasValue && current[s.Id] != NvApi.FormerValue(s.Id) &&
-                        current[s.Id] != s.Original))
+                    if (entry.Settings.Any(s => current[s.Id].HasValue && current[s.Id] != s.Applied &&
+                        current[s.Id] != s.Original && current[s.Id] != entry.Expected(s)))
                         throw new InvalidOperationException("A profile setting was changed outside VRR Block.");
                     foreach (var setting in entry.Settings.Where(s => current[s.Id] != s.Original))
                     {
@@ -1201,11 +1234,12 @@ internal sealed class NvApiException : Exception
 internal sealed unsafe class NvApi
 {
     internal const uint HalfRefresh = 0x32610244;
-    internal const uint VsyncMode = 0x00A879CF, FixedRefresh = 4;
+    internal const uint VsyncMode = 0x00A879CF, FixedRefresh = 4, ForceOff = 1;
     internal const uint VrrOverride = 0x10A879CF, VrrRequest = 0x10A879AC;
-    internal static readonly uint[] FixedSettings = { VrrOverride, VrrRequest };
     internal static readonly uint[] SupportedSettings = { VrrOverride, VrrRequest, VsyncMode };
     internal static uint FormerValue(uint id) => id == VsyncMode ? HalfRefresh : FixedRefresh;
+    internal static uint ModeSetting(ApplyMode mode) => mode == ApplyMode.DisableGsync ? VrrOverride : VsyncMode;
+    internal static uint ModeValue(ApplyMode mode) => mode == ApplyMode.DisableGsync ? ForceOff : HalfRefresh;
     private const int SettingNotFound = -160, ExecutableNotFound = -166, ProfileNotFound = -163, ProfileNameInUse = -164;
     private const int UnicodeLength = 2048;
 
