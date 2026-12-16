@@ -18,4 +18,16 @@ VRR Block disables **G-SYNC** for the selected application by setting `VRR_APP_O
 2. Select a running app or choose **Add EXE…**. Click **Disable G-SYNC**, then restart the selected app and check whether the flicker or stutter improves.
 3. Use **Verify** to check the driver profile or **Roll back** to restore the original settings.
 
-The change log is checked at startup. Enable **Restore reset profiles on startup** if you want VRR Block to reapply G-SYNC overrides after a driver reset. If you are upgrading from an earlier version, select a saved entry and click **Reapply** to switch it to the current method, or **Roll back** to restore its original settings.
+Search clears checkboxes for hidden applications. Check the selection count before applying changes.
+
+## Recovering settings
+
+**Recreate missing VRR Block profiles on startup** and **Restore missing** only recreate missing profiles originally created by VRR Block. A changed or cleared override on an existing profile may be a manual edit. It is flagged for review and left untouched by automatic recovery. Review the profile before using **Reapply**. For older entries, use **Reapply** to migrate or **Roll back** to restore the saved settings.
+
+Rollback is confirmed in a fresh driver session. If it remains unconfirmed, use **Verify** and review the row tooltip before retrying.
+
+The previous journal is kept in `%LOCALAPPDATA%\VRRBlock\log-v2.json.bak`. If the journal is unreadable, writes are disabled. Close VRR Block, preserve both files, check the backup, then copy it to `log-v2.json` and run **Verify**. The backup can be one save behind.
+
+## Tests
+
+On Windows with the .NET Framework 4.8 targeting pack and a current .NET SDK, run `dotnet run --project tests/Tests.csproj`. Tests use an in-memory driver and a temporary journal. They require neither an NVIDIA GPU nor elevation.

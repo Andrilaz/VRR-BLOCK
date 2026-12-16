@@ -49,6 +49,22 @@ internal sealed class MainWindow : Form
     private readonly HashSet<string> checkedKeys = new HashSet<string>(AppTarget.Comparer);
     private readonly ImageList icons = new ImageList { ColorDepth = ColorDepth.Depth32Bit };
     private readonly Font uiFont = CreateUiFont();
+    private readonly Font heading = new Font("Segoe UI Semibold", 13);
+    private readonly Label totals = new Label { AutoSize = true, Anchor = AnchorStyles.Right };
+    private readonly Label history = new Label { AutoSize = true, Anchor = AnchorStyles.Right };
+    private readonly ImageList spacing = new ImageList { ImageSize = new Size(1, 28) };
+
+    private Control SectionHeader(string title, Label count)
+    {
+        var panel = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 1 };
+        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        panel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        panel.Controls.Add(new Label { Text = title, Font = heading, AutoSize = true,
+            Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 0, 8) }, 0, 0);
+        panel.Controls.Add(count, 1, 0);
+        return panel;
+    }
+
     private readonly TextBox search = new TextBox { BorderStyle = BorderStyle.None };
     private readonly Panel searchField = new Panel { Dock = DockStyle.Fill, Height = 30, Margin = new Padding(0, 2, 8, 4) };
     private readonly Label searchLabel = new Label { Text = "Search", AutoSize = true };
@@ -57,12 +73,12 @@ internal sealed class MainWindow : Form
     private readonly ActionButton apply = MakeButton("Disable G-SYNC");
     private readonly ActionButton verify = MakeButton("Verify");
     private readonly ActionButton reapply = MakeButton("Reapply");
-    private readonly ActionButton restoreAll = MakeButton("Restore all reset profiles");
+    private readonly ActionButton restoreAll = MakeButton("Restore missing");
     private readonly ActionButton rollback = MakeButton("Roll back");
     private readonly ActionButton remove = MakeButton("Remove from log");
     private readonly CheckBox autoRestore = new CheckBox
     {
-        Text = "Restore reset profiles on startup", AutoSize = true, Dock = DockStyle.Fill
+        Text = "Recreate missing VRR Block profiles on startup", AutoSize = true, Dock = DockStyle.Fill
     };
     private readonly StatusStrip statusBar = new StatusStrip { SizingGrip = false, ShowItemToolTips = true };
     private readonly ToolStripStatusLabel status = new ToolStripStatusLabel
@@ -85,8 +101,8 @@ internal sealed class MainWindow : Form
         DoubleBuffered = true;
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96, 96);
-        ClientSize = new Size(900, 560);
-        MinimumSize = new Size(724, 410);
+        ClientSize = new Size(980, 710);
+        MinimumSize = new Size(760, 520);
         StartPosition = FormStartPosition.CenterScreen;
 
         search.AccessibleName = "Search by application name, path, or window title";
@@ -103,7 +119,8 @@ internal sealed class MainWindow : Form
         searchLabel.Click += (_, __) => search.Focus();
         search.GotFocus += (_, __) => searchField.Invalidate();
         search.LostFocus += (_, __) => searchField.Invalidate();
-        search.TextChanged += (_, __) => { if (!busy) RenderApps(); };
+        search.TextChanged += (_, __) => { if (!busy) { RenderApps(); UpdateActions(); } };
+        journal.SmallImageList = spacing;
         apps.SmallImageList = icons;
         icons.Images.Add("generic", SystemIcons.Application);
         apps.ItemChecked += (_, e) =>
@@ -135,29 +152,33 @@ internal sealed class MainWindow : Form
         journalTools.Controls.AddRange(new Control[] { verify, reapply, restoreAll, rollback, remove });
         var split = new SplitContainer
         {
-            Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, Size = new Size(900, 460),
-            SplitterDistance = 228, Panel1MinSize = 95, Panel2MinSize = 115, SplitterWidth = 7
+            Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, Size = new Size(900, 540),
+            SplitterDistance = 275, Panel1MinSize = 95, Panel2MinSize = 145, SplitterWidth = 7
         };
         split.Panel1.Controls.Add(apps);
-        var journalLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        var journalLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
         journalLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         journalLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        journalLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         journalLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        journalLayout.Controls.Add(journalTools, 0, 0);
-        journalLayout.Controls.Add(journal, 0, 1);
+        journalLayout.Controls.Add(SectionHeader("Profile history", history), 0, 0);
+        journalLayout.Controls.Add(journalTools, 0, 1);
+        journalLayout.Controls.Add(journal, 0, 2);
         split.Panel2.Controls.Add(journalLayout);
 
         var layout = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(10, 6, 10, 5)
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(18, 8, 18, 8)
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.Controls.Add(toolbar, 0, 0);
-        layout.Controls.Add(split, 0, 1);
-        layout.Controls.Add(autoRestore, 0, 2);
+        layout.Controls.Add(SectionHeader("Applications", totals), 0, 0);
+        layout.Controls.Add(toolbar, 0, 1);
+        layout.Controls.Add(split, 0, 2);
+        layout.Controls.Add(autoRestore, 0, 3);
         autoRestore.Margin = new Padding(0, 6, 0, 2);
         Controls.Add(layout);
         statusBar.Items.Add(status);
@@ -175,7 +196,10 @@ internal sealed class MainWindow : Form
         reapply.Click += async (_, __) =>
         {
             var selected = Selection();
-            if (selected != null)
+            if (selected != null && (selected.State != LogState.Conflict ||
+                MessageBox.Show(this, "Replace the current G-SYNC setting for " + selected.Target.Name + "?",
+                    "Review external change", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2) == DialogResult.Yes))
                 await Run("Updating the profile…", () => engine.ApplyTargets(new[] { selected.Target }));
         };
         restoreAll.Click += async (_, __) => await Run("Restoring reset profiles…", engine.RestoreLost);
@@ -213,7 +237,7 @@ internal sealed class MainWindow : Form
         {
             Dock = DockStyle.Fill, AccessibleName = name, View = View.Details, CheckBoxes = checkboxes,
             FullRowSelect = true, MultiSelect = false, HideSelection = false, ShowItemToolTips = true,
-            BorderStyle = BorderStyle.FixedSingle, HeaderStyle = ColumnHeaderStyle.Nonclickable
+            BorderStyle = BorderStyle.None, HeaderStyle = ColumnHeaderStyle.Nonclickable
         };
         for (int i = 0; i < columns.Length; i++) list.Columns.Add(columns[i], widths[i]);
         return list;
@@ -231,6 +255,7 @@ internal sealed class MainWindow : Form
     {
         var targets = engine.Apps.Where(a => checkedKeys.Contains(a.Target.Key))
             .GroupBy(a => a.Target.Key, AppTarget.Comparer).Select(group => group.First().Target).ToArray();
+        if (targets.Length == 0) return Task.CompletedTask;
         return Run("Updating profiles…", () => engine.ApplyTargets(targets));
     }
 
@@ -300,6 +325,7 @@ internal sealed class MainWindow : Form
     {
         var selected = Selection();
         refresh.Enabled = add.Enabled = verify.Enabled = !busy;
+        totals.Text = apps.Items.Count + " shown    /    " + checkedKeys.Count + " selected";
         apply.Enabled = !busy && engine.CanWrite && checkedKeys.Count > 0;
         autoRestore.Enabled = !busy && engine.CanWrite;
         reapply.Enabled = remove.Enabled = !busy && engine.CanWrite && selected != null;
@@ -309,8 +335,14 @@ internal sealed class MainWindow : Form
 
     private void RenderAll()
     {
+        var active = new HashSet<string>(engine.Apps.Select(a => a.Target.Path), AppTarget.Comparer);
+        foreach (string key in icons.Images.Keys.Cast<string>().Where(k => k != "generic" && !active.Contains(k)).ToArray())
+            icons.Images.RemoveByKey(key);
         checkedKeys.IntersectWith(engine.Apps.Select(row => row.Target.Key));
         var entries = engine.Log.Entries.OrderByDescending(e => e.Changed).ToArray();
+        int conflicts = entries.Count(e => e.State == LogState.Conflict);
+        history.Text = entries.Count(e => e.State == LogState.Applied) + " applied    /    " +
+            conflicts + (conflicts == 1 ? " conflict" : " conflicts") + "    /    " + entries.Length + " saved";
         rendering = true;
         try
         {
@@ -336,6 +368,7 @@ internal sealed class MainWindow : Form
         string filter = search.Text.Trim();
         var visible = engine.Apps.Where(app => Matches(app.Target.Path, filter) ||
             Matches(app.Title, filter) || Matches(app.Target.Package, filter)).ToArray();
+        checkedKeys.IntersectWith(visible.Select(app => app.Target.Key));
         rendering = true;
         try
         {
@@ -417,10 +450,11 @@ internal sealed class MainWindow : Form
         switch (state)
         {
             case LogState.Applied: return "G-SYNC off · Applied";
-            case LogState.Lost: return "G-SYNC off · Reset by driver";
+            case LogState.Lost: return "Profile missing";
+            case LogState.Conflict: return "Conflict · Review changes";
             case LogState.Missing: return "Executable not found";
             case LogState.RolledBack: return "Original settings restored";
-            case LogState.RollbackPending: return "Rollback interrupted";
+            case LogState.RollbackPending: return "Rollback not confirmed";
             case LogState.ApplyPending: return "Pending verification";
             case LogState.NeedsApply: return "Ready to disable G-SYNC";
             default: return "Verification failed";
@@ -433,6 +467,7 @@ internal sealed class MainWindow : Form
         switch (state)
         {
             case LogState.Applied: return dark ? Color.FromArgb(35, 58, 49) : Color.FromArgb(227, 245, 234);
+            case LogState.Conflict:
             case LogState.Lost:
             case LogState.Missing: return dark ? Color.FromArgb(65, 50, 31) : Color.FromArgb(255, 243, 216);
             case LogState.Error:
@@ -490,17 +525,17 @@ internal sealed class MainWindow : Form
         themeMode = mode;
         previousAccent = accent;
 
-        canvas = contrast ? SystemColors.Control : dark ? Color.FromArgb(32, 32, 32) : Color.FromArgb(243, 243, 243);
-        var surface = contrast ? SystemColors.Window : dark ? Color.FromArgb(40, 40, 40) : Color.White;
-        var header = contrast ? SystemColors.Control : dark ? Color.FromArgb(48, 48, 48) : Color.FromArgb(240, 240, 240);
-        var text = contrast ? SystemColors.WindowText : dark ? Color.FromArgb(241, 241, 241) : Color.FromArgb(26, 26, 26);
+        canvas = contrast ? SystemColors.Control : dark ? Color.FromArgb(17, 22, 31) : Color.FromArgb(242, 246, 251);
+        var surface = contrast ? SystemColors.Window : dark ? Color.FromArgb(26, 34, 47) : Color.White;
+        var header = contrast ? SystemColors.Control : dark ? Color.FromArgb(36, 46, 62) : Color.FromArgb(226, 234, 245);
+        var text = contrast ? SystemColors.WindowText : dark ? Color.FromArgb(241, 241, 241) : Color.FromArgb(22, 37, 59);
         var muted = contrast ? SystemColors.GrayText : dark ? Color.FromArgb(167, 167, 167) : Color.FromArgb(98, 98, 98);
-        line = contrast ? SystemColors.WindowText : dark ? Color.FromArgb(81, 81, 81) : Color.FromArgb(200, 200, 200);
+        line = contrast ? SystemColors.WindowText : dark ? Color.FromArgb(64, 79, 98) : Color.FromArgb(198, 211, 227);
         focus = contrast ? SystemColors.Highlight : dark ? Color.FromArgb(140, 191, 251) : Color.FromArgb(41, 88, 159);
         BackColor = statusBar.BackColor = canvas;
         ForeColor = statusBar.ForeColor = status.ForeColor = search.ForeColor = text;
         search.BackColor = searchField.BackColor = searchLabel.BackColor = surface;
-        searchLabel.ForeColor = muted;
+        totals.ForeColor = history.ForeColor = searchLabel.ForeColor = muted;
         searchField.Invalidate();
         foreach (var button in new[] { refresh, add, apply, verify, reapply, restoreAll, rollback, remove })
         {
@@ -535,6 +570,8 @@ internal sealed class MainWindow : Form
         if (disposing)
         {
             SystemEvents.UserPreferenceChanged -= OnPreferenceChanged;
+            spacing.Dispose();
+            heading.Dispose();
             icons.Dispose();
             if (!busy) engine.Dispose();
             uiFont.Dispose();
@@ -568,8 +605,22 @@ internal sealed class ActionButton : Button
     {
         Color fill = !Enabled ? disabledFace : pressed || hover ? Shade(pressed) : face;
         Color text = Enabled ? ink : disabledInk;
-        using (var brush = new SolidBrush(fill)) e.Graphics.FillRectangle(brush, ClientRectangle);
-        using (var pen = new Pen(border)) e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+        e.Graphics.Clear(Parent?.BackColor ?? SystemColors.Control);
+        e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        int d = Math.Min(Math.Min(Width, Height) - 1, Math.Max(4, Height / 3));
+        if (d <= 0) return;
+        using (var path = new System.Drawing.Drawing2D.GraphicsPath())
+        using (var brush = new SolidBrush(fill))
+        using (var pen = new Pen(Enabled ? border : disabledInk))
+        {
+            path.AddArc(0, 0, d, d, 180, 90);
+            path.AddArc(Width - d - 1, 0, d, d, 270, 90);
+            path.AddArc(Width - d - 1, Height - d - 1, d, d, 0, 90);
+            path.AddArc(0, Height - d - 1, d, d, 90, 90);
+            path.CloseFigure();
+            e.Graphics.FillPath(brush, path);
+            if (Enabled || SystemInformation.HighContrast) e.Graphics.DrawPath(pen, path);
+        }
         TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, text,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         if (Enabled && Focused && ShowFocusCues)
@@ -601,6 +652,19 @@ internal sealed class ProfileList : ListView
         header = new ListHeader(this);
     }
 
+    protected override void OnSizeChanged(EventArgs e)
+    {
+        base.OnSizeChanged(e);
+        FitColumns();
+    }
+
+    private void FitColumns()
+    {
+        if (!IsHandleCreated || Columns.Count != 4) return;
+        int available = ClientSize.Width - Columns[0].Width - Columns[2].Width - Columns[3].Width;
+        Columns[1].Width = Math.Max(Font.Height * 9, available - SystemInformation.VerticalScrollBarWidth);
+    }
+
     internal void SetColors(Color surface, Color text, Color headerColor, Color border, bool darkMode, bool highContrast)
     {
         BackColor = surface;
@@ -616,6 +680,7 @@ internal sealed class ProfileList : ListView
     {
         base.OnHandleCreated(e);
         ApplyStyle();
+        FitColumns();
     }
 
     protected override void OnHandleDestroyed(EventArgs e)
@@ -688,7 +753,7 @@ internal sealed class AppRow
     internal Icon Icon;
 }
 
-internal enum LogState { ApplyPending, Applied, Lost, Missing, Error, RollbackPending, RolledBack, NeedsApply }
+internal enum LogState { ApplyPending, Applied, Lost, Missing, Error, RollbackPending, RolledBack, NeedsApply, Conflict }
 internal enum ApplyMode { None, LegacyHalfVsync, DisableGsync }
 
 [DataContract]
@@ -719,7 +784,7 @@ internal sealed class LogEntry
 
     internal bool HasFixedSettings => Settings.Any(s => s.Id != NvApi.VsyncMode && s.Applied == NvApi.FixedRefresh);
     internal bool IsGsyncOff => Settings.Count == 1 && Settings[0].Id == NvApi.VrrOverride && Settings[0].Applied == NvApi.ForceOff;
-    internal bool CanRestoreAutomatically => State == LogState.Lost && IsGsyncOff && PendingMode == ApplyMode.None;
+    internal bool CanRestoreAutomatically => Created && State == LogState.Lost && IsGsyncOff && PendingMode == ApplyMode.None;
 
     internal uint? Expected(SettingChange setting)
     {
@@ -737,14 +802,32 @@ internal sealed class LogData
 
 internal sealed class LogFile
 {
-    private static readonly string DirectoryPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VRRBlock");
-    private readonly string path = Path.Combine(DirectoryPath, "log-v2.json");
-    private readonly string testPath = Path.Combine(DirectoryPath, "log-gsync-test.json");
-    private readonly string releasePath = Path.Combine(DirectoryPath, "log.json");
+    private readonly string path, testPath, releasePath;
     private readonly DataContractJsonSerializer serializer = new DataContractJsonSerializer(typeof(LogData));
 
-    internal LogData Load() => ReadIfPresent(path) ?? ReadIfPresent(testPath) ?? ReadIfPresent(releasePath) ?? new LogData();
+    internal LogFile(string directory = null)
+    {
+        directory = directory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VRRBlock");
+        path = Path.Combine(directory, "log-v2.json");
+        testPath = Path.Combine(directory, "log-gsync-test.json");
+        releasePath = Path.Combine(directory, "log.json");
+    }
+
+    internal LogData Load()
+    {
+        try
+        {
+            var current = ReadIfPresent(path);
+            if (current != null) return current;
+            if (!File.Exists(path + ".bak"))
+                return ReadIfPresent(testPath) ?? ReadIfPresent(releasePath) ?? new LogData();
+        }
+        catch (Exception ex) when (ex is SerializationException || ex is System.Xml.XmlException || ex is FormatException)
+        {
+            if (!File.Exists(path + ".bak")) throw;
+        }
+        throw new InvalidDataException("Check the backup before restoring it: " + path + ".bak");
+    }
 
     private LogData ReadIfPresent(string filename)
     {
@@ -804,8 +887,12 @@ internal sealed class LogFile
                 serializer.WriteObject(file, data);
                 file.Flush(true);
             }
-            if (File.Exists(path)) File.Replace(temporary, path, null);
-            else File.Move(temporary, path);
+            if (File.Exists(path)) File.Replace(temporary, path, path + ".bak");
+            else
+            {
+                File.Copy(temporary, path + ".bak", false);
+                File.Move(temporary, path);
+            }
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
@@ -838,15 +925,21 @@ internal sealed class Report
 
 internal sealed class Engine : IDisposable
 {
-    private readonly LogFile logFile = new LogFile();
+    private readonly LogFile logFile;
+
+    internal Engine(LogFile file = null, IDriver driver = null)
+    {
+        logFile = file ?? new LogFile();
+        api = driver;
+    }
     private readonly Dictionary<string, Icon> iconCache = new Dictionary<string, Icon>(AppTarget.Comparer);
     private AppRow[] running = Array.Empty<AppRow>();
-    private NvApi api;
+    private IDriver api;
 
     internal AppRow[] Apps { get; private set; } = Array.Empty<AppRow>();
     internal LogData Log { get; private set; } = new LogData();
     internal bool CanWrite { get; private set; }
-    private NvApi Api => api ?? (api = new NvApi());
+    private IDriver Api => api ?? (api = new NvApi());
 
     internal Report Start(AppRow[] manual)
     {
@@ -887,6 +980,12 @@ internal sealed class Engine : IDisposable
         var runningKeys = new HashSet<string>(running.Select(row => row.Target.Key), AppTarget.Comparer);
         Apps = running.Concat(manual.Where(row => !runningKeys.Contains(row.Target.Key)))
             .OrderBy(row => row.Target.Name, AppTarget.Comparer).ThenBy(row => row.Target.Path, AppTarget.Comparer).ToArray();
+        var active = new HashSet<string>(Apps.Select(a => a.Target.Path), AppTarget.Comparer);
+        foreach (string stale in iconCache.Keys.Where(k => !active.Contains(k)).ToArray())
+        {
+            iconCache[stale]?.Dispose();
+            iconCache.Remove(stale);
+        }
         foreach (var row in Apps)
         {
             if (!iconCache.TryGetValue(row.Target.Path, out var icon))
@@ -905,7 +1004,7 @@ internal sealed class Engine : IDisposable
     private string ScanSummary() => "Applications: " + Apps.Length + ".";
 
     private string JournalSummary() =>
-        "Log entries: " + Log.Entries.Count + ". Reset profiles: " + Log.Entries.Count(e => e.CanRestoreAutomatically) + ".";
+        "Log entries: " + Log.Entries.Count + ". Missing VRR Block profiles: " + Log.Entries.Count(e => e.CanRestoreAutomatically) + ".";
 
     internal Report Verify()
     {
@@ -959,7 +1058,7 @@ internal sealed class Engine : IDisposable
         }
     }
 
-    private static void VerifyEntry(NvApi.Session drs, LogEntry entry, Report report)
+    private void VerifyEntry(IProfileSession drs, LogEntry entry, Report report)
     {
         try
         {
@@ -971,23 +1070,32 @@ internal sealed class Engine : IDisposable
                 entry.State = Win.TargetExists(entry.Target) ? LogState.NeedsApply : LogState.Missing;
                 return;
             }
-            var profile = drs.Find(entry.Target, out _);
-            bool sameProfile = profile != IntPtr.Zero && AppTarget.Comparer.Equals(drs.Info(profile).Name, entry.Profile);
+            var profile = drs.Find(entry.Target, out string binding);
+            bool exists = profile != IntPtr.Zero;
+            bool sameProfile = exists && AppTarget.Comparer.Equals(drs.Info(profile).Name, entry.Profile);
+            if (exists && !sameProfile)
+            {
+                if (entry.State != LogState.RollbackPending) entry.State = LogState.Conflict;
+                entry.Detail = "The application is linked to another profile. Review it before reapplying.";
+                return;
+            }
+            if (exists) CheckBinding(entry.Target, binding);
+            bool missing = !exists && !drs.HasProfile(entry.Profile);
             if (entry.State == LogState.RollbackPending)
             {
                 bool restored = sameProfile ? entry.Settings.All(s => drs.ReadLocal(profile, s.Id) == s.Original)
-                    : entry.Created ? !drs.HasProfile(entry.Profile)
-                    : profile == IntPtr.Zero && entry.Settings.All(s => !s.Original.HasValue);
+                    : missing && (entry.Created || entry.Settings.All(s => !s.Original.HasValue));
                 if (restored)
                     entry.State = LogState.RolledBack;
                 else entry.Detail = "You can retry the rollback.";
                 return;
             }
-            bool confirmed = profile != IntPtr.Zero && (entry.PendingMode == ApplyMode.None || sameProfile) &&
+            bool confirmed = sameProfile &&
                 entry.Settings.All(s => drs.ReadLocal(profile, s.Id) == entry.Expected(s));
             entry.State = !Win.TargetExists(entry.Target) ? LogState.Missing
                 : entry.PendingMode == ApplyMode.LegacyHalfVsync ? LogState.NeedsApply
-                : confirmed ? LogState.Applied : LogState.Lost;
+                : confirmed ? LogState.Applied
+                : missing && entry.Created && entry.PendingMode == ApplyMode.None ? LogState.Lost : LogState.Conflict;
             if (confirmed && entry.PendingMode != ApplyMode.None)
             {
                 uint activeId = NvApi.ModeSetting(entry.PendingMode);
@@ -996,8 +1104,8 @@ internal sealed class Engine : IDisposable
                 entry.Settings[0].Value = activeValue;
                 entry.PendingMode = ApplyMode.None;
             }
-            if (profile != IntPtr.Zero && !sameProfile)
-                entry.Detail = "The application is now linked to a different profile.";
+            if (entry.State == LogState.Conflict)
+                entry.Detail = "Profile or setting changed outside VRR Block. Review before reapplying.";
         }
         catch (Exception ex)
         {
@@ -1036,17 +1144,17 @@ internal sealed class Engine : IDisposable
     {
         var targets = Log.Entries.Where(e => e.CanRestoreAutomatically).Select(e => e.Target).ToArray();
         if (targets.Length == 0) return 0;
-        return ApplyMany(targets, report);
+        return ApplyMany(targets, report, true);
     }
 
-    private int ApplyMany(AppTarget[] targets, Report report)
+    private int ApplyMany(AppTarget[] targets, Report report, bool automatic = false)
     {
         var saved = new List<LogEntry>();
         foreach (var target in targets)
         {
             try
             {
-                saved.Add(ApplyOne(target));
+                saved.Add(ApplyOne(target, automatic));
             }
             catch (Exception ex) { report.Fail(ex, target.Name); }
         }
@@ -1058,7 +1166,7 @@ internal sealed class Engine : IDisposable
         return saved.Count - unconfirmed.Length;
     }
 
-    private LogEntry ApplyOne(AppTarget target)
+    private LogEntry ApplyOne(AppTarget target, bool automatic)
     {
         if (!Win.TargetExists(target)) throw new InvalidOperationException("Executable not found.");
         var previous = Log.Entries.Find(e => AppTarget.Comparer.Equals(e.Target.Key, target.Key));
@@ -1067,13 +1175,18 @@ internal sealed class Engine : IDisposable
         {
             var profile = drs.Find(target, out string binding);
             bool created = profile == IntPtr.Zero;
+            // A profile can change between verification and this new session.
+            if (automatic && (!created || previous?.CanRestoreAutomatically != true || drs.HasProfile(previous.Profile)))
+                throw new InvalidOperationException("Profile changed during restore. Verify again.");
+            bool tracked = previous != null && previous.State != LogState.RolledBack;
+            if (created && tracked && drs.HasProfile(previous.Profile))
+                throw new InvalidOperationException("The previous profile exists but is no longer linked.");
             if (created) profile = drs.CreateFor(target, out binding);
             var info = drs.RequirePrivate(profile);
             CheckBinding(target, binding);
-            bool tracked = previous != null && previous.State != LogState.RolledBack;
             bool sameProfile = !created && tracked &&
                 AppTarget.Comparer.Equals(previous.Profile, info.Name);
-            if (tracked && !sameProfile && drs.HasProfile(previous.Profile))
+            if (!created && tracked && !sameProfile && drs.HasProfile(previous.Profile))
                 throw new InvalidOperationException("The previous profile still exists, but the application is now linked to a different profile.");
             var snapshots = sameProfile ? previous.Settings.Select(s =>
                 new SettingChange { Id = s.Id, Original = s.Original, Value = s.Value }).ToList() : new List<SettingChange>();
@@ -1169,14 +1282,15 @@ internal sealed class Engine : IDisposable
                 SaveState(entry, LogState.RollbackPending);
                 if (changed) drs.Commit();
                 entry.Changed = DateTime.UtcNow;
-                entry.CheckedAt = entry.Changed;
+                entry.CheckedAt = null;
                 entry.Detail = null;
-                SaveState(entry, LogState.RolledBack);
             });
-            report.Summary = "Original settings restored. Restart the application.";
+            // Only a new DRS session can confirm the persisted values.
         }
         catch (Exception ex) { report.Fail(ex, entry.Target.Name); }
         ReadProfiles(report, true);
+        if (entry.State == LogState.RolledBack)
+            report.Summary = "Original settings restored. Restart the application.";
         return report;
     }
 
@@ -1222,6 +1336,7 @@ internal sealed class Engine : IDisposable
 
     public void Dispose()
     {
+        api?.Dispose();
         foreach (var icon in iconCache.Values) icon?.Dispose();
     }
 }
@@ -1231,7 +1346,26 @@ internal sealed class NvApiException : Exception
     internal NvApiException(string message) : base(message) { }
 }
 
-internal sealed unsafe class NvApi
+internal interface IDriver : IDisposable
+{
+    void InSession(Action<IProfileSession> work);
+}
+
+internal interface IProfileSession
+{
+    IntPtr Find(AppTarget target, out string binding);
+    NvApi.Profile Info(IntPtr profile);
+    bool HasProfile(string name);
+    NvApi.Profile RequirePrivate(IntPtr profile);
+    bool IsProtected(IntPtr profile, NvApi.Profile info);
+    IntPtr CreateFor(AppTarget target, out string binding);
+    uint? ReadLocal(IntPtr profile, uint id);
+    void Write(IntPtr profile, uint id, uint? value);
+    void Delete(IntPtr profile);
+    void Commit();
+}
+
+internal sealed unsafe class NvApi : IDriver
 {
     internal const uint HalfRefresh = 0x32610244;
     internal const uint VsyncMode = 0x00A879CF, FixedRefresh = 4, ForceOff = 1;
@@ -1316,6 +1450,7 @@ internal sealed unsafe class NvApi
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern IntPtr QueryInterface(uint id);
 
+    private LibraryAction unload;
     private readonly ErrorMessage errorMessage;
     private readonly SessionCreate create;
     private readonly SessionAction destroy, load, save;
@@ -1354,7 +1489,7 @@ internal sealed unsafe class NvApi
         setSetting = Bind<SetSetting>(0x577DD202, "DRS_SetSetting");
         deleteSetting = Bind<DeleteSetting>(0xE4A26362, "DRS_DeleteProfileSetting");
         var enumGpus = Bind<EnumGpus>(0xE5AC921F, "EnumPhysicalGPUs");
-        var unload = Bind<LibraryAction>(0xD22BDD7E, "Unload");
+        unload = Bind<LibraryAction>(0xD22BDD7E, "Unload");
         Check(initialize(), "Initialize");
         try
         {
@@ -1388,7 +1523,12 @@ internal sealed unsafe class NvApi
         throw new NvApiException("NvAPI_" + function + ": " + name + " (" + code + ")." + explanation);
     }
 
-    internal void InSession(Action<Session> work)
+    public void Dispose()
+    {
+        Interlocked.Exchange(ref unload, null)?.Invoke();
+    }
+
+    public void InSession(Action<IProfileSession> work)
     {
         Check(create(out IntPtr handle), "DRS_CreateSession");
         bool completed = false;
@@ -1427,7 +1567,7 @@ internal sealed unsafe class NvApi
             throw new InvalidOperationException("The path or name exceeds the NVAPI limit of 2,047 characters.");
     }
 
-    internal sealed class Session
+    internal sealed class Session : IProfileSession
     {
         private readonly NvApi api;
         private readonly IntPtr handle;
@@ -1440,7 +1580,7 @@ internal sealed unsafe class NvApi
             this.handle = handle;
         }
 
-        internal IntPtr Find(AppTarget target, out string binding)
+        public IntPtr Find(AppTarget target, out string binding)
         {
             RequireLength(target.Key);
             var name = new StringBuilder(target.Key, UnicodeLength);
@@ -1453,14 +1593,14 @@ internal sealed unsafe class NvApi
             return profile;
         }
 
-        internal Profile Info(IntPtr profile)
+        public Profile Info(IntPtr profile)
         {
             var info = new Profile { Version = Version<Profile>(1) };
             api.Check(api.getInfo(handle, profile, ref info), "DRS_GetProfileInfo");
             return info;
         }
 
-        internal bool HasProfile(string name)
+        public bool HasProfile(string name)
         {
             RequireLength(name);
             int code = api.findProfile(handle, new StringBuilder(name, UnicodeLength), out _);
@@ -1469,7 +1609,7 @@ internal sealed unsafe class NvApi
             return true;
         }
 
-        internal Profile RequirePrivate(IntPtr profile)
+        public Profile RequirePrivate(IntPtr profile)
         {
             var info = Info(profile);
             if (IsProtected(profile, info))
@@ -1478,7 +1618,7 @@ internal sealed unsafe class NvApi
             return info;
         }
 
-        internal bool IsProtected(IntPtr profile, Profile info)
+        public bool IsProtected(IntPtr profile, Profile info)
         {
             if (info.NumApps != 1 || info.IsPredefined != 0) return true;
             if (!globalProfilesLoaded)
@@ -1490,7 +1630,7 @@ internal sealed unsafe class NvApi
             return profile == baseProfile || profile == globalProfile;
         }
 
-        internal IntPtr CreateFor(AppTarget target, out string binding)
+        public IntPtr CreateFor(AppTarget target, out string binding)
         {
             string name = "NoVRR - " + target.Name;
             int code = ProfileNameInUse;
@@ -1511,7 +1651,7 @@ internal sealed unsafe class NvApi
             return profile;
         }
 
-        internal uint? ReadLocal(IntPtr profile, uint id)
+        public uint? ReadLocal(IntPtr profile, uint id)
         {
             var setting = new Setting { Version = Version<Setting>(1) };
             int code = api.getSetting(handle, profile, id, ref setting);
@@ -1522,7 +1662,7 @@ internal sealed unsafe class NvApi
             return setting.Location == 0 && setting.IsCurrentPredefined == 0 ? (uint?)setting.Current.Dword : null;
         }
 
-        internal void Write(IntPtr profile, uint id, uint? value)
+        public void Write(IntPtr profile, uint id, uint? value)
         {
             if (!value.HasValue)
             {
@@ -1535,8 +1675,8 @@ internal sealed unsafe class NvApi
             api.Check(api.setSetting(handle, profile, ref setting), "DRS_SetSetting");
         }
 
-        internal void Delete(IntPtr profile) => api.Check(api.deleteProfile(handle, profile), "DRS_DeleteProfile");
-        internal void Commit() => api.Check(api.save(handle), "DRS_SaveSettings");
+        public void Delete(IntPtr profile) => api.Check(api.deleteProfile(handle, profile), "DRS_DeleteProfile");
+        public void Commit() => api.Check(api.save(handle), "DRS_SaveSettings");
     }
 }
 
