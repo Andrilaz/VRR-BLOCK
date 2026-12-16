@@ -22,7 +22,7 @@ Search clears checkboxes for hidden applications. Check the selection count befo
 
 ## Recovering settings
 
-**Recreate missing VRR Block profiles on startup** and **Restore missing** only recreate missing profiles originally created by VRR Block. A changed or cleared override on an existing profile may be a manual edit. It is flagged for review and left untouched by automatic recovery. Review the profile before using **Reapply**. For older entries, use **Reapply** to migrate or **Roll back** to restore the saved settings.
+**Recreate missing profiles when VRR Block starts** runs when you open the app. It does not enable Windows autostart. This option and **Restore missing** only recreate missing profiles originally created by VRR Block. A changed or cleared override on an existing profile may be a manual edit. It is flagged for review and left untouched by automatic recovery. Review the profile before using **Reapply**. For older entries, use **Reapply** to migrate or **Roll back** to restore the saved settings.
 
 Rollback is confirmed in a fresh driver session. If it remains unconfirmed, use **Verify** and review the row tooltip before retrying.
 

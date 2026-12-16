@@ -66,7 +66,7 @@ internal sealed class MainWindow : Form
     }
 
     private readonly TextBox search = new TextBox { BorderStyle = BorderStyle.None };
-    private readonly Panel searchField = new Panel { Dock = DockStyle.Fill, Height = 30, Margin = new Padding(0, 2, 8, 4) };
+    private readonly SearchPanel searchField = new SearchPanel { Dock = DockStyle.Fill, Height = 30, Margin = new Padding(0, 2, 8, 4) };
     private readonly Label searchLabel = new Label { Text = "Search", AutoSize = true };
     private readonly ActionButton refresh = MakeButton("Refresh");
     private readonly ActionButton add = MakeButton("Add EXE…");
@@ -78,7 +78,7 @@ internal sealed class MainWindow : Form
     private readonly ActionButton remove = MakeButton("Remove from log");
     private readonly CheckBox autoRestore = new CheckBox
     {
-        Text = "Recreate missing VRR Block profiles on startup", AutoSize = true, Dock = DockStyle.Fill
+        Text = "Recreate missing profiles when VRR Block starts", AutoSize = true, Dock = DockStyle.Fill
     };
     private readonly StatusStrip statusBar = new StatusStrip { SizingGrip = false, ShowItemToolTips = true };
     private readonly ToolStripStatusLabel status = new ToolStripStatusLabel
@@ -109,6 +109,7 @@ internal sealed class MainWindow : Form
         searchField.Controls.Add(search);
         searchField.Controls.Add(searchLabel);
         searchField.Resize += (_, __) => LayoutSearch();
+        ResizeEnd += (_, __) => searchField.Invalidate(true);
         searchLabel.SizeChanged += (_, __) => LayoutSearch();
         searchField.Paint += (_, e) =>
         {
@@ -577,6 +578,16 @@ internal sealed class MainWindow : Form
             uiFont.Dispose();
         }
         base.Dispose(disposing);
+    }
+}
+
+internal sealed class SearchPanel : Panel
+{
+    internal SearchPanel()
+    {
+        // Repaint the old right border above and below the native edit control as the field grows.
+        SetStyle(ControlStyles.UserPaint | ControlStyles.ResizeRedraw |
+            ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
     }
 }
 
