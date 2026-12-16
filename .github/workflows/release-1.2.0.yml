@@ -1,0 +1,44 @@
+name: Publish VRR Block v1.2.0
+on:
+  push:
+    branches: ['release/v1.2.0']
+    paths: ['.github/workflows/release-1.2.0.yml']
+permissions:
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'Andrilaz/VRR-BLOCK'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cd6821daf9c6aecd77fd7bbc2ba1e7bf7cda72be
+          persist-credentials: false
+      - name: Build and test
+        shell: pwsh
+        run: |
+          dotnet build VRRBlock.csproj -c Release
+          if ($LASTEXITCODE) { exit 1 }
+          dotnet run --project tests/Tests.csproj -c Release
+          if ($LASTEXITCODE) { exit 1 }
+          $exe = Get-Item bin/Release/net48/VRRBlock.exe
+          if ($exe.VersionInfo.FileVersion -ne '1.2.0.0') { throw 'Unexpected version' }
+      - name: Publish tested build
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          @'
+          ## What's new
+          
+          - VRR Block now checks rollback results in a fresh NVIDIA driver session.
+          - Automatic recovery only recreates missing profiles created by VRR Block. Changes to existing profiles are flagged for review.
+          - The change log now keeps a backup.
+          - Updated light and dark themes show selection and conflict counts. Search clears hidden selections and redraws its border when the window is resized.
+          
+          Download **VRRBlock.exe** for 64-bit Windows 10 or 11 with .NET Framework 4.8 and an NVIDIA GPU. Close any previous instance before launching. Restart the selected application after changing its profile.
+          
+          Profile tests use a simulated driver. This build has not been tested on NVIDIA hardware.
+          '@ | Set-Content notes.md
+          gh release create v1.2.0 bin/Release/net48/VRRBlock.exe --target cd6821daf9c6aecd77fd7bbc2ba1e7bf7cda72be --title "VRR Block v1.2.0" --notes-file notes.md --latest
