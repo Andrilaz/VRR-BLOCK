@@ -1,0 +1,25 @@
+name: Consolidate merged v1.2.0 branches
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/consolidate-main.yml']
+permissions:
+  contents: write
+jobs:
+  consolidate:
+    if: github.repository == 'Andrilaz/VRR-BLOCK' && github.event.before == '6c8b68d16b39b6fc5056efcad280b350023f885b'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Remove only the two merged branch references at their verified tips
+        run: |
+          set -eu
+          git merge-base --is-ancestor ddfd4c9eb6cb680efcc7add807949f046399152a HEAD
+          git merge-base --is-ancestor 3bb6c4cccd367c4ae6ee9a72d06ccff9ff2139c5 HEAD
+          git push --atomic origin \
+            --force-with-lease=refs/heads/codex/profile-recovery-ui:ddfd4c9eb6cb680efcc7add807949f046399152a \
+            --force-with-lease=refs/heads/release/v1.2.0:3bb6c4cccd367c4ae6ee9a72d06ccff9ff2139c5 \
+            :refs/heads/codex/profile-recovery-ui :refs/heads/release/v1.2.0
